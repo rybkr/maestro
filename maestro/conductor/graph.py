@@ -397,6 +397,7 @@ class Conductor:
                     "task_id": task.id,
                     "tool_name": tool_name,
                     "reason": approval.feedback or "rejected by user",
+                    "detail": self._tool_call_detail(tool_name, arguments),
                 },
             )
             return f"Tool call rejected: {approval.feedback or 'rejected by user'}"
@@ -404,7 +405,12 @@ class Conductor:
         self.bus.emit(
             "tool.called",
             "conductor",
-            {"task_id": task.id, "tool_name": tool_name, "arguments": arguments},
+            {
+                "task_id": task.id,
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "detail": self._tool_call_detail(tool_name, arguments),
+            },
         )
 
         result = self.tool_registry.execute(tool_name, arguments)
@@ -412,7 +418,12 @@ class Conductor:
         self.bus.emit(
             "tool.result",
             "conductor",
-            {"task_id": task.id, "tool_name": tool_name, "result_length": len(result)},
+            {
+                "task_id": task.id,
+                "tool_name": tool_name,
+                "result_length": len(result),
+                "detail": self._tool_result_detail(tool_name, result),
+            },
         )
 
         return result
@@ -461,6 +472,61 @@ class Conductor:
             else:
                 lines.append(f"- {name}")
         return "\n".join(lines)
+
+    def _tool_call_detail(self, tool_name: str, arguments: dict) -> str:
+        """Short human-readable summary of a tool call."""
+        match tool_name:
+            case "read_file":
+                return f"path={arguments.get('path', '?')}"
+            case "write_file":
+                content = arguments.get("content", "")
+                return f"path={arguments.get('path', '?')} {len(content)} bytes"
+            case "list_directory":
+                return f"path={arguments.get('path', '.')}"
+            case "search_files":
+                return f"pattern='{arguments.get('pattern', '')}' path={arguments.get('path', '.')}"
+            case "search_content":
+                return f"pattern='{arguments.get('pattern', '')}' path={arguments.get('path', '.')}"
+            case "execute_command":
+                cmd = arguments.get("command", "")
+                if len(cmd) > 60:
+                    cmd = cmd[:57] + "..."
+                return f"cmd='{cmd}'"
+            case _:
+                pairs = list(arguments.items())[:2]
+                return " ".join(f"{k}={v}" for k, v in pairs) if pairs else ""
+
+    def _tool_result_detail(self, tool_name: str, result: str) -> str:
+        """Short human-readable summary of a tool result."""
+        size = len(result)
+        if size >= 1024:
+            size_str = f"{size / 1024:.1f}KB"
+        else:
+            size_str = f"{size} chars"
+
+        match tool_name:
+            case "read_file" | "write_file":
+                return size_str
+            case "list_directory":
+                entries = len(result.strip().splitlines()) if result.strip() else 0
+                return f"{entries} entries"
+            case "search_files":
+                matches = len(result.strip().splitlines()) if result.strip() else 0
+                return f"{matches} files" if matches else "0 matches"
+            case "search_content":
+                matches = len(result.strip().splitlines()) if result.strip() else 0
+                return f"{matches} matches" if matches else "0 matches"
+            case "execute_command":
+                parts = []
+                if result.endswith(result.rstrip()):
+                    # check for trailing exit code line
+                    lines = result.rstrip().rsplit("\n", 1)
+                    if len(lines) > 1 and lines[-1].startswith("exit="):
+                        parts.append(lines[-1])
+                parts.append(size_str)
+                return " ".join(parts)
+            case _:
+                return size_str
 
     def _log_llm(self, source: str, resp: LLMResponse) -> None:
         self.bus.emit(

@@ -75,7 +75,11 @@ class ConsoleObserver:
         detail = ""
         d = event.data
         if "tool_name" in d:
-            detail = f" [{d['tool_name']}]"
+            tool = d["tool_name"]
+            if d.get("detail"):
+                detail = f" {tool}  {d['detail']}"
+            else:
+                detail = f" [{tool}]"
         elif "task_name" in d:
             detail = f" [{d['task_name']}]"
         if "agent_name" in d:
@@ -88,6 +92,8 @@ class ConsoleObserver:
             detail += f" ${d['cost_usd']:.4f}"
         if "error" in d:
             detail += f" error={d['error']}"
+        if "reason" in d:
+            detail += f" reason={d['reason']}"
 
         print(f"{color}[{ts}] {event.event_type}{detail}{self.RESET}", file=sys.stderr)
 

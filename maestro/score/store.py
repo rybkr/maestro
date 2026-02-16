@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from maestro.models import Task, TaskStatus, Event
+from maestro.models import Task, TaskStatus
 from maestro.observability.events import EventBus
 
 

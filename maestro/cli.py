@@ -82,7 +82,7 @@ def main():
         )
     )
 
-    result = conductor.run(args.goal)
+    _ = conductor.run(args.goal)
 
     metrics.print_summary()
     bus.close()

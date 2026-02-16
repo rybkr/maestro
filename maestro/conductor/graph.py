@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Any
 
 from maestro.models import (
     Task,
@@ -12,7 +11,6 @@ from maestro.models import (
     AgentConfig,
     AgentState,
     AgentStatus,
-    Message,
     RiskLevel,
     ApprovalDecision,
     PerformanceState,

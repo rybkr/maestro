@@ -1,4 +1,4 @@
-"""The Conductor. Decomposes tasks, assigns agents, manages execution."""
+"""Conductor — decomposes goals into tasks, assigns agents, manages execution."""
 
 from __future__ import annotations
 
@@ -6,14 +6,14 @@ import json
 import time
 
 from maestro.models import (
-    Task,
-    TaskStatus,
     AgentConfig,
     AgentState,
     AgentStatus,
-    RiskLevel,
     ApprovalDecision,
     PerformanceState,
+    RiskLevel,
+    Task,
+    TaskStatus,
 )
 from maestro.llm.client import LLMClient, LLMResponse
 from maestro.score.store import TaskStore
@@ -21,8 +21,7 @@ from maestro.approval.gate import ApprovalGate
 from maestro.observability.events import EventBus
 from maestro.tools.base import ToolRegistry
 
-
-DECOMPOSITION_PROMPT: str = """You are a task decomposition engine. Given a high-level goal,
+DECOMPOSITION_PROMPT = """You are a task decomposition engine. Given a high-level goal,
 break it into concrete, independent subtasks that can be assigned to specialized agents.
 
 Available agent roles: {roles}
@@ -43,8 +42,7 @@ Respond with JSON only. No markdown fences. Format:
 Keep tasks focused. Each task should be completable by a single agent in one pass.
 If a task has no dependencies, use an empty list."""
 
-
-AGENT_PROMPT_TEMPLATE: str = """You are a specialized {role} agent.
+AGENT_PROMPT_TEMPLATE = """You are a specialized {role} agent.
 Your task: {task_description}
 
 {context}
@@ -53,12 +51,11 @@ Your task: {task_description}
 
 Do the work. Be specific and thorough. Output your result directly."""
 
-TOOL_INSTRUCTIONS: str = """You have access to the following tools:
+TOOL_INSTRUCTIONS = """You have access to the following tools:
 {tool_list}
 
 Use tools to interact with the filesystem and execute commands as needed.
 When you have completed your task, provide a final summary of what you did."""
-
 
 MAX_TOOL_ITERATIONS = 25
 
@@ -106,7 +103,6 @@ class Conductor:
             system=system,
             model=self.planning_model,
         )
-
         self._log_llm("conductor", resp)
 
         raw = resp.content.strip()
@@ -126,8 +122,7 @@ class Conductor:
             )
             name_to_id[t["name"]] = task.id
 
-            role = t.get("role", "")
-            agent = self._find_agent_for_role(role)
+            agent = self._find_agent_for_role(t.get("role", ""))
             if agent:
                 task.assigned_agent = agent.name
 
@@ -157,7 +152,6 @@ class Conductor:
         self.bus.emit("system.started", "conductor", {"goal": goal})
 
         tasks = self.decompose(goal)
-
         max_iterations = len(tasks) * 3
         iteration = 0
 
@@ -181,9 +175,7 @@ class Conductor:
                     self.bus.emit(
                         "system.deadlock",
                         "conductor",
-                        {
-                            "blocked_tasks": [t.id for t in pending],
-                        },
+                        {"blocked_tasks": [t.id for t in pending]},
                     )
                     break
                 continue
@@ -261,10 +253,7 @@ class Conductor:
             },
         )
 
-        # Decide whether to use tool loop or single-shot
-        use_tools = bool(config.tools) and self.tool_registry is not None
-
-        if use_tools:
+        if config.tools and self.tool_registry:
             self._execute_with_tool_loop(task, config, state)
         else:
             self._execute_single_shot(task, config, state)
@@ -272,7 +261,6 @@ class Conductor:
     def _execute_single_shot(
         self, task: Task, config: AgentConfig, state: AgentState
     ) -> None:
-        """Original single-shot execution path (no tools)."""
         dep_context = self._gather_dependency_results(task)
         context = f"Context from prior tasks:\n{dep_context}" if dep_context else ""
 
@@ -306,11 +294,7 @@ class Conductor:
             self.bus.emit(
                 "error.agent",
                 "conductor",
-                {
-                    "agent_name": config.name,
-                    "task_id": task.id,
-                    "error": str(e),
-                },
+                {"agent_name": config.name, "task_id": task.id, "error": str(e)},
             )
         finally:
             state.status = AgentStatus.IDLE
@@ -319,26 +303,24 @@ class Conductor:
     def _execute_with_tool_loop(
         self, task: Task, config: AgentConfig, state: AgentState
     ) -> None:
-        """Multi-turn tool-use execution loop."""
+        """Multi-turn loop: call LLM, execute tool calls, feed results back."""
         dep_context = self._gather_dependency_results(task)
         context = f"Context from prior tasks:\n{dep_context}" if dep_context else ""
 
         tool_schemas = self.tool_registry.get_schemas(config.tools or None)
         tool_names = config.tools or self.tool_registry.tool_names
-        tool_list = ", ".join(tool_names)
 
-        tool_inst = TOOL_INSTRUCTIONS.format(tool_list=tool_list)
         system = AGENT_PROMPT_TEMPLATE.format(
             role=config.role,
             task_description=task.description,
             context=context,
-            tool_instructions=tool_inst,
+            tool_instructions=TOOL_INSTRUCTIONS.format(tool_list=", ".join(tool_names)),
         )
 
         messages: list[dict] = [{"role": "user", "content": task.description}]
 
         try:
-            for iteration in range(MAX_TOOL_ITERATIONS):
+            for _ in range(MAX_TOOL_ITERATIONS):
                 resp = self.llm.complete(
                     messages=messages,
                     system=system,
@@ -352,7 +334,6 @@ class Conductor:
                 state.cost_usd += resp.cost_usd
 
                 if not resp.tool_calls:
-                    # No tool calls — LLM is done, store the text result
                     task.result = resp.content
                     task.completed_at = time.time()
                     state.tasks_completed += 1
@@ -361,21 +342,14 @@ class Conductor:
                     )
                     return
 
-                # Append the assistant message with tool_calls
                 messages.append(self._build_assistant_message(resp))
 
-                # Execute each tool call and append results
                 for tc in resp.tool_calls:
                     result = self._execute_tool_call(task, tc.id, tc.name, tc.arguments)
                     messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc.id,
-                            "content": result,
-                        }
+                        {"role": "tool", "tool_call_id": tc.id, "content": result}
                     )
 
-            # Exceeded max iterations — store whatever we have
             task.result = resp.content or "(max tool iterations reached)"
             task.completed_at = time.time()
             state.tasks_completed += 1
@@ -386,11 +360,7 @@ class Conductor:
             self.bus.emit(
                 "error.agent",
                 "conductor",
-                {
-                    "agent_name": config.name,
-                    "task_id": task.id,
-                    "error": str(e),
-                },
+                {"agent_name": config.name, "task_id": task.id, "error": str(e)},
             )
         finally:
             state.status = AgentStatus.IDLE
@@ -399,12 +369,10 @@ class Conductor:
     def _execute_tool_call(
         self, task: Task, call_id: str, tool_name: str, arguments: dict
     ) -> str:
-        """Check approval for tool, execute it, emit events."""
         tool_def = self.tool_registry.get(tool_name)
         if not tool_def:
             return f"Error: unknown tool '{tool_name}'"
 
-        # Check approval using the tool's risk level
         approval = self.gate.check(
             task,
             action_description=f"Tool call: {tool_name}({json.dumps(arguments, default=str)})",
@@ -427,11 +395,7 @@ class Conductor:
         self.bus.emit(
             "tool.called",
             "conductor",
-            {
-                "task_id": task.id,
-                "tool_name": tool_name,
-                "arguments": arguments,
-            },
+            {"task_id": task.id, "tool_name": tool_name, "arguments": arguments},
         )
 
         result = self.tool_registry.execute(tool_name, arguments)
@@ -439,17 +403,13 @@ class Conductor:
         self.bus.emit(
             "tool.result",
             "conductor",
-            {
-                "task_id": task.id,
-                "tool_name": tool_name,
-                "result_length": len(result),
-            },
+            {"task_id": task.id, "tool_name": tool_name, "result_length": len(result)},
         )
 
         return result
 
     def _build_assistant_message(self, resp: LLMResponse) -> dict:
-        """Build an assistant message in LiteLLM's multi-turn tool format."""
+        """Format an LLM response with tool_calls for multi-turn conversation."""
         msg: dict = {"role": "assistant"}
         if resp.content:
             msg["content"] = resp.content

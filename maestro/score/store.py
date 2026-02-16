@@ -1,4 +1,4 @@
-"""Task store. Manages task lifecycle, dependencies, and persistence."""
+"""Task store — lifecycle management, dependency resolution, persistence."""
 
 from __future__ import annotations
 
@@ -13,12 +13,12 @@ from maestro.observability.events import EventBus
 class TaskStore:
     def __init__(self, event_bus: EventBus):
         self._tasks: dict[str, Task] = {}
-        self._bus: EventBus = event_bus
+        self._bus = event_bus
 
     def add(self, task: Task) -> Task:
         self._tasks[task.id] = task
 
-        unmet: list = [d for d in task.dependencies if not self._is_completed(d)]
+        unmet = [d for d in task.dependencies if not self._is_completed(d)]
         task.status = TaskStatus.BLOCKED if unmet else TaskStatus.READY
 
         self._bus.emit(
@@ -43,8 +43,8 @@ class TaskStore:
         return list(self._tasks.values())
 
     def update_status(self, task_id: str, status: TaskStatus, **kwargs: Any) -> None:
-        task: Task = self._tasks[task_id]
-        old: TaskStatus = task.status
+        task = self._tasks[task_id]
+        old = task.status
         task.status = status
 
         for k, v in kwargs.items():
@@ -83,10 +83,7 @@ class TaskStore:
                 self._bus.emit(
                     "task.unblocked",
                     "store",
-                    {
-                        "task_id": task.id,
-                        "task_name": task.name,
-                    },
+                    {"task_id": task.id, "task_name": task.name},
                 )
 
     def save(self, path: Path) -> None:

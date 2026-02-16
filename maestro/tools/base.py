@@ -1,4 +1,4 @@
-"""Tool abstractions for agent tool-use."""
+"""Tool abstractions — ToolDef, ToolParam, and ToolRegistry."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ class ToolDef:
     risk_level: RiskLevel = RiskLevel.LOW
 
     def to_llm_schema(self) -> dict[str, Any]:
-        """Convert to OpenAI-compatible tool schema dict (what LiteLLM expects)."""
+        """Convert to OpenAI-compatible function-calling schema."""
         properties: dict[str, Any] = {}
         required: list[str] = []
 
@@ -53,8 +53,6 @@ class ToolDef:
 
 
 class ToolRegistry:
-    """Registers ToolDefs by name, resolves schemas, executes tools."""
-
     def __init__(self) -> None:
         self._tools: dict[str, ToolDef] = {}
 
@@ -69,13 +67,12 @@ class ToolRegistry:
         return self._tools.get(name)
 
     def get_schemas(self, names: list[str] | None = None) -> list[dict[str, Any]]:
-        """Return LLM-ready tool schemas for the given names (or all if None)."""
+        """Return LLM-ready tool schemas, filtered by names if provided."""
         if names is None:
             return [t.to_llm_schema() for t in self._tools.values()]
         return [self._tools[n].to_llm_schema() for n in names if n in self._tools]
 
     def execute(self, name: str, arguments: dict[str, Any]) -> str:
-        """Execute a tool by name with the given arguments. Returns result string."""
         tool = self._tools.get(name)
         if not tool:
             return f"Error: unknown tool '{name}'"

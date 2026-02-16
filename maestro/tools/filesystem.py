@@ -1,4 +1,4 @@
-"""Filesystem and shell tools for agents."""
+"""Filesystem and shell tools, sandboxed to a workspace directory."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from maestro.tools.base import ToolDef, ToolParam
 
 
 def _resolve_safe(workspace: Path, relative: str) -> Path:
-    """Resolve a path relative to workspace, rejecting escapes."""
+    """Resolve a path relative to workspace, rejecting directory traversal."""
     resolved = (workspace / relative).resolve()
     if not str(resolved).startswith(str(workspace.resolve())):
         raise ValueError(f"Path escapes workspace: {relative}")
@@ -52,10 +52,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
             return f"Error: not a directory: {path}"
         try:
             entries = sorted(target.iterdir())
-            lines = []
-            for e in entries:
-                suffix = "/" if e.is_dir() else ""
-                lines.append(f"{e.name}{suffix}")
+            lines = [f"{e.name}/" if e.is_dir() else e.name for e in entries]
             return "\n".join(lines) if lines else "(empty directory)"
         except Exception as e:
             return f"Error listing {path}: {e}"
@@ -69,8 +66,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
             dirs[:] = [d for d in dirs if not d.startswith(".")]
             for f in files:
                 if fnmatch.fnmatch(f, pattern):
-                    rel = os.path.relpath(os.path.join(root, f), workspace)
-                    matches.append(rel)
+                    matches.append(os.path.relpath(os.path.join(root, f), workspace))
         if not matches:
             return f"No files matching '{pattern}'"
         return "\n".join(sorted(matches)[:200])
@@ -128,7 +124,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
     return [
         ToolDef(
             name="read_file",
-            description="Read the contents of a file. Returns the text content.",
+            description="Read the contents of a file.",
             params=[
                 ToolParam(
                     name="path",
@@ -138,13 +134,13 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
                 ToolParam(
                     name="offset",
                     type="integer",
-                    description="Line offset to start reading from",
+                    description="Line offset to start from",
                     required=False,
                 ),
                 ToolParam(
                     name="limit",
                     type="integer",
-                    description="Max number of lines to read",
+                    description="Max lines to read",
                     required=False,
                 ),
             ],
@@ -153,7 +149,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
         ),
         ToolDef(
             name="write_file",
-            description="Create or overwrite a file with the given content.",
+            description="Create or overwrite a file.",
             params=[
                 ToolParam(
                     name="path",
@@ -183,7 +179,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
         ),
         ToolDef(
             name="search_files",
-            description="Search for files matching a glob pattern (e.g. '*.py', 'test_*.py').",
+            description="Find files matching a glob pattern (e.g. '*.py').",
             params=[
                 ToolParam(
                     name="pattern",
@@ -202,7 +198,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
         ),
         ToolDef(
             name="search_content",
-            description="Search file contents using a regex pattern. Returns matching lines with file paths and line numbers.",
+            description="Search file contents by regex. Returns matching lines with paths and line numbers.",
             params=[
                 ToolParam(
                     name="pattern",
@@ -227,7 +223,7 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
         ),
         ToolDef(
             name="execute_command",
-            description="Run a shell command in the workspace directory. Use for build, test, git, or other CLI operations.",
+            description="Run a shell command in the workspace directory.",
             params=[
                 ToolParam(
                     name="command",

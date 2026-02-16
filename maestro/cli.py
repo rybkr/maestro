@@ -23,21 +23,15 @@ def main():
     parser.add_argument("goal", nargs="?", help="The goal to accomplish")
     parser.add_argument("--model", default="anthropic/claude-sonnet-4-20250514")
     parser.add_argument(
-        "--planning-model", default=None, help="Model for task decomposition"
+        "--planning-model", default=None, help="Model for decomposition"
     )
     parser.add_argument("--base-url", default=None, help="LiteLLM proxy URL")
     parser.add_argument("--log-dir", default=".maestro", help="Directory for logs")
+    parser.add_argument("--auto-approve", action="store_true", help="Auto-approve all")
     parser.add_argument(
-        "--auto-approve", action="store_true", help="Auto-approve all tasks"
+        "--workspace", default=".", help="Workspace directory for tools"
     )
-    parser.add_argument(
-        "--workspace",
-        default=".",
-        help="Workspace directory for file tools (default: current dir)",
-    )
-    parser.add_argument(
-        "--no-tools", action="store_true", help="Disable tool use for agents"
-    )
+    parser.add_argument("--no-tools", action="store_true", help="Disable agent tools")
     args = parser.parse_args()
 
     if not args.goal:
@@ -50,25 +44,20 @@ def main():
     log_dir.mkdir(exist_ok=True)
 
     bus = EventBus(log_path=log_dir / "events.jsonl")
-    observer = ConsoleObserver()
+    bus.on_all(ConsoleObserver())
     metrics = MetricsCollector()
-    bus.on_all(observer)
     bus.on_all(metrics)
 
     auto_levels = set(RiskLevel) if args.auto_approve else {RiskLevel.LOW}
     gate = ApprovalGate(bus, auto_approve_levels=auto_levels)
+    llm = LLMClient(base_url=args.base_url, default_model=args.model)
 
-    llm = LLMClient(
-        base_url=args.base_url,
-        default_model=args.model,
-    )
-
-    # Set up tool registry
     tool_registry = None
     if not args.no_tools:
-        workspace = Path(args.workspace).resolve()
         tool_registry = ToolRegistry()
-        tool_registry.register_many(make_filesystem_tools(workspace))
+        tool_registry.register_many(
+            make_filesystem_tools(Path(args.workspace).resolve())
+        )
 
     conductor = Conductor(
         llm=llm,
@@ -109,8 +98,7 @@ def main():
         )
     )
 
-    _ = conductor.run(args.goal)
-
+    conductor.run(args.goal)
     metrics.print_summary()
     bus.close()
 

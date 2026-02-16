@@ -35,7 +35,7 @@ class LLMClient:
         self,
         base_url: str | None = None,
         api_key: str | None = None,
-        default_model: str = "anthropic/claude-sonnet-4-20250514",
+        default_model: str = "anthropic/claude-haiku-4-5-20251001",
     ):
         self.base_url = base_url
         self.api_key = api_key
@@ -106,6 +106,8 @@ class LLMClient:
         message = response.choices[0].message
         content = message.content or ""
 
+        finish_reason = response.choices[0].finish_reason or ""
+
         parsed_tool_calls: list[ToolCall] = []
         if message.tool_calls:
             for tc in message.tool_calls:
@@ -114,9 +116,23 @@ class LLMClient:
                     try:
                         args = json.loads(args)
                     except json.JSONDecodeError:
-                        args = {}
+                        args = {"_error": "truncated"}
                 parsed_tool_calls.append(
                     ToolCall(id=tc.id, name=tc.function.name, arguments=args)
+                )
+
+        # When output was cut off mid-tool-call, discard broken calls and
+        # return a text nudge so the LLM can retry with smaller output.
+        if finish_reason == "length" and parsed_tool_calls:
+            has_broken = any(
+                "_error" in tc.arguments or not tc.arguments for tc in parsed_tool_calls
+            )
+            if has_broken:
+                parsed_tool_calls = []
+                content = (
+                    "Your previous response was too long and got truncated. "
+                    "Break the work into smaller steps — for example, write "
+                    "files in smaller pieces or split into multiple tool calls."
                 )
 
         return LLMResponse(
@@ -128,5 +144,5 @@ class LLMClient:
             latency_ms=round(latency, 1),
             raw=response.model_dump() if hasattr(response, "model_dump") else None,
             tool_calls=parsed_tool_calls,
-            stop_reason=response.choices[0].finish_reason or "",
+            stop_reason=finish_reason,
         )

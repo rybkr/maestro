@@ -52,6 +52,7 @@ Your task: {task_description}
 Do the work. Be specific and thorough. Output your result directly."""
 
 TOOL_INSTRUCTIONS = """You have access to the following tools:
+
 {tool_list}
 
 Use tools to interact with the filesystem and execute commands as needed.
@@ -314,7 +315,9 @@ class Conductor:
             role=config.role,
             task_description=task.description,
             context=context,
-            tool_instructions=TOOL_INSTRUCTIONS.format(tool_list=", ".join(tool_names)),
+            tool_instructions=TOOL_INSTRUCTIONS.format(
+                tool_list=self._build_tool_descriptions(tool_names),
+            ),
         )
 
         messages: list[dict] = [{"role": "user", "content": task.description}]
@@ -440,6 +443,18 @@ class Conductor:
             if agent.role == role or agent.name == role:
                 return agent
         return None
+
+    def _build_tool_descriptions(self, tool_names: list[str]) -> str:
+        """Format tool names with parameter signatures and descriptions."""
+        lines: list[str] = []
+        for name in tool_names:
+            tool_def = self.tool_registry.get(name) if self.tool_registry else None
+            if tool_def:
+                param_names = ", ".join(p.name for p in tool_def.params)
+                lines.append(f"- {name}({param_names}) — {tool_def.description}")
+            else:
+                lines.append(f"- {name}")
+        return "\n".join(lines)
 
     def _log_llm(self, source: str, resp: LLMResponse) -> None:
         self.bus.emit(

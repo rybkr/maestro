@@ -1,4 +1,4 @@
-"""Approval gate — risk-based human-in-the-loop before task/tool execution."""
+"""Approval gate - risk-based human-in-the-loop before task/tool execution."""
 
 from __future__ import annotations
 

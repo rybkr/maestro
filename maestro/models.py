@@ -92,9 +92,9 @@ class AgentConfig:
     name: str
     role: str
     system_prompt: str
-    model: str = "anthropic/claude-sonnet-4-20250514"
+    model: str = "anthropic/claude-haiku-4-5-20251001"
     tools: list[str] = field(default_factory=list)
-    max_tokens: int = 4096
+    max_tokens: int = 16384
     temperature: float = 0.0
 
 

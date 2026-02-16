@@ -21,7 +21,7 @@ ALL_TOOLS = READ_ONLY_TOOLS + ["write_file", "execute_command"]
 def main():
     parser = argparse.ArgumentParser(description="Maestro - LLM orchestrator")
     parser.add_argument("goal", nargs="?", help="The goal to accomplish")
-    parser.add_argument("--model", default="anthropic/claude-sonnet-4-20250514")
+    parser.add_argument("--model", default="anthropic/claude-haiku-4-5-20251001")
     parser.add_argument(
         "--planning-model", default=None, help="Model for decomposition"
     )

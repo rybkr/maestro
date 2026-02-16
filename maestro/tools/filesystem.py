@@ -37,7 +37,9 @@ def make_filesystem_tools(workspace: Path) -> list[ToolDef]:
         except Exception as e:
             return f"Error reading {path}: {e}"
 
-    def write_file(path: str, content: str) -> str:
+    def write_file(path: str, content: str = "") -> str:
+        if not content or not content.strip():
+            return "Error: refusing to write empty content. Provide file content."
         target = _resolve_safe(workspace, path)
         try:
             target.parent.mkdir(parents=True, exist_ok=True)

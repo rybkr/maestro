@@ -45,6 +45,8 @@ If a task has no dependencies, use an empty list."""
 AGENT_PROMPT_TEMPLATE = """You are a specialized {role} agent.
 Your task: {task_description}
 
+{workspace_context}
+
 {context}
 
 {tool_instructions}
@@ -69,6 +71,7 @@ class Conductor:
         approval_gate: ApprovalGate,
         planning_model: str | None = None,
         tool_registry: ToolRegistry | None = None,
+        workspace_context: str = "",
     ):
         self.llm = llm
         self.bus = event_bus
@@ -78,6 +81,7 @@ class Conductor:
         self.agent_states: dict[str, AgentState] = {}
         self.planning_model = planning_model
         self.tool_registry = tool_registry
+        self.workspace_context = workspace_context
 
     def register_agent(self, config: AgentConfig) -> None:
         self.agents[config.name] = config
@@ -268,6 +272,7 @@ class Conductor:
         system = AGENT_PROMPT_TEMPLATE.format(
             role=config.role,
             task_description=task.description,
+            workspace_context=self.workspace_context,
             context=context,
             tool_instructions="",
         )
@@ -314,6 +319,7 @@ class Conductor:
         system = AGENT_PROMPT_TEMPLATE.format(
             role=config.role,
             task_description=task.description,
+            workspace_context=self.workspace_context,
             context=context,
             tool_instructions=TOOL_INSTRUCTIONS.format(
                 tool_list=self._build_tool_descriptions(tool_names),

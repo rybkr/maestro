@@ -18,6 +18,28 @@ READ_ONLY_TOOLS = ["read_file", "list_directory", "search_files", "search_conten
 ALL_TOOLS = READ_ONLY_TOOLS + ["write_file", "execute_command"]
 
 
+def detect_workspace_context(workspace: Path) -> str:
+    """Auto-detect workspace tooling and return hints for agents."""
+    hints: list[str] = []
+
+    if (workspace / "uv.lock").exists() or (workspace / "pyproject.toml").exists():
+        hints.append(
+            "This is a Python project managed with uv. "
+            "Use `uv run` to execute commands and `uv add` to install packages. "
+            "Do NOT use pip or pip install."
+        )
+    if (workspace / "package.json").exists():
+        hints.append("This is a Node.js project. Use npm/yarn/pnpm as appropriate.")
+    if (workspace / "Makefile").exists():
+        hints.append(
+            "A Makefile is present. Check `make` targets before writing custom commands."
+        )
+
+    if not hints:
+        return ""
+    return "Workspace environment:\n" + "\n".join(f"- {h}" for h in hints)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Maestro - LLM orchestrator")
     parser.add_argument("goal", nargs="?", help="The goal to accomplish")
@@ -32,6 +54,14 @@ def main():
         "--workspace", default=".", help="Workspace directory for tools"
     )
     parser.add_argument("--no-tools", action="store_true", help="Disable agent tools")
+    parser.add_argument(
+        "--retries", type=int, default=3, help="LLM retry count for rate limits"
+    )
+    parser.add_argument(
+        "--workspace-context",
+        default=None,
+        help="Manual workspace context (overrides auto-detection)",
+    )
     args = parser.parse_args()
 
     if not args.goal:
@@ -50,7 +80,9 @@ def main():
 
     auto_levels = set(RiskLevel) if args.auto_approve else {RiskLevel.LOW}
     gate = ApprovalGate(bus, auto_approve_levels=auto_levels)
-    llm = LLMClient(base_url=args.base_url, default_model=args.model)
+    llm = LLMClient(
+        base_url=args.base_url, default_model=args.model, num_retries=args.retries
+    )
 
     tool_registry = None
     if not args.no_tools:
@@ -59,12 +91,17 @@ def main():
             make_filesystem_tools(Path(args.workspace).resolve())
         )
 
+    workspace_context = args.workspace_context
+    if workspace_context is None:
+        workspace_context = detect_workspace_context(Path(args.workspace).resolve())
+
     conductor = Conductor(
         llm=llm,
         event_bus=bus,
         approval_gate=gate,
         planning_model=args.planning_model,
         tool_registry=tool_registry,
+        workspace_context=workspace_context,
     )
 
     coder_tools = ALL_TOOLS if tool_registry else []

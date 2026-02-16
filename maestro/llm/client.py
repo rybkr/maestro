@@ -36,10 +36,12 @@ class LLMClient:
         base_url: str | None = None,
         api_key: str | None = None,
         default_model: str = "anthropic/claude-haiku-4-5-20251001",
+        num_retries: int = 3,
     ):
         self.base_url = base_url
         self.api_key = api_key
         self.default_model = default_model
+        self.num_retries = num_retries
 
         try:
             import litellm
@@ -86,6 +88,7 @@ class LLMClient:
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            "num_retries": self.num_retries,
         }
         if self.base_url:
             kwargs["api_base"] = self.base_url

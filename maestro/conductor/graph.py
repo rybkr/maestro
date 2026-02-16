@@ -19,6 +19,7 @@ from maestro.llm.client import LLMClient, LLMResponse
 from maestro.score.store import TaskStore
 from maestro.approval.gate import ApprovalGate
 from maestro.observability.events import EventBus
+from maestro.tools.base import ToolRegistry
 
 
 DECOMPOSITION_PROMPT: str = """You are a task decomposition engine. Given a high-level goal,
@@ -48,7 +49,18 @@ Your task: {task_description}
 
 {context}
 
+{tool_instructions}
+
 Do the work. Be specific and thorough. Output your result directly."""
+
+TOOL_INSTRUCTIONS: str = """You have access to the following tools:
+{tool_list}
+
+Use tools to interact with the filesystem and execute commands as needed.
+When you have completed your task, provide a final summary of what you did."""
+
+
+MAX_TOOL_ITERATIONS = 25
 
 
 class Conductor:
@@ -58,6 +70,7 @@ class Conductor:
         event_bus: EventBus,
         approval_gate: ApprovalGate,
         planning_model: str | None = None,
+        tool_registry: ToolRegistry | None = None,
     ):
         self.llm = llm
         self.bus = event_bus
@@ -66,6 +79,7 @@ class Conductor:
         self.agents: dict[str, AgentConfig] = {}
         self.agent_states: dict[str, AgentState] = {}
         self.planning_model = planning_model
+        self.tool_registry = tool_registry
 
     def register_agent(self, config: AgentConfig) -> None:
         self.agents[config.name] = config
@@ -77,6 +91,7 @@ class Conductor:
                 "agent_name": config.name,
                 "role": config.role,
                 "model": config.model,
+                "tools": config.tools,
             },
         )
 
@@ -246,6 +261,18 @@ class Conductor:
             },
         )
 
+        # Decide whether to use tool loop or single-shot
+        use_tools = bool(config.tools) and self.tool_registry is not None
+
+        if use_tools:
+            self._execute_with_tool_loop(task, config, state)
+        else:
+            self._execute_single_shot(task, config, state)
+
+    def _execute_single_shot(
+        self, task: Task, config: AgentConfig, state: AgentState
+    ) -> None:
+        """Original single-shot execution path (no tools)."""
         dep_context = self._gather_dependency_results(task)
         context = f"Context from prior tasks:\n{dep_context}" if dep_context else ""
 
@@ -253,6 +280,7 @@ class Conductor:
             role=config.role,
             task_description=task.description,
             context=context,
+            tool_instructions="",
         )
 
         try:
@@ -263,7 +291,7 @@ class Conductor:
                 max_tokens=config.max_tokens,
                 temperature=config.temperature,
             )
-            self._log_llm(agent_name, resp)
+            self._log_llm(config.name, resp)
 
             task.result = resp.content
             task.completed_at = time.time()
@@ -279,7 +307,7 @@ class Conductor:
                 "error.agent",
                 "conductor",
                 {
-                    "agent_name": agent_name,
+                    "agent_name": config.name,
                     "task_id": task.id,
                     "error": str(e),
                 },
@@ -287,6 +315,157 @@ class Conductor:
         finally:
             state.status = AgentStatus.IDLE
             state.current_task_id = None
+
+    def _execute_with_tool_loop(
+        self, task: Task, config: AgentConfig, state: AgentState
+    ) -> None:
+        """Multi-turn tool-use execution loop."""
+        dep_context = self._gather_dependency_results(task)
+        context = f"Context from prior tasks:\n{dep_context}" if dep_context else ""
+
+        tool_schemas = self.tool_registry.get_schemas(config.tools or None)
+        tool_names = config.tools or self.tool_registry.tool_names
+        tool_list = ", ".join(tool_names)
+
+        tool_inst = TOOL_INSTRUCTIONS.format(tool_list=tool_list)
+        system = AGENT_PROMPT_TEMPLATE.format(
+            role=config.role,
+            task_description=task.description,
+            context=context,
+            tool_instructions=tool_inst,
+        )
+
+        messages: list[dict] = [{"role": "user", "content": task.description}]
+
+        try:
+            for iteration in range(MAX_TOOL_ITERATIONS):
+                resp = self.llm.complete(
+                    messages=messages,
+                    system=system,
+                    model=config.model,
+                    max_tokens=config.max_tokens,
+                    temperature=config.temperature,
+                    tools=tool_schemas,
+                )
+                self._log_llm(config.name, resp)
+                state.tokens_used += resp.input_tokens + resp.output_tokens
+                state.cost_usd += resp.cost_usd
+
+                if not resp.tool_calls:
+                    # No tool calls — LLM is done, store the text result
+                    task.result = resp.content
+                    task.completed_at = time.time()
+                    state.tasks_completed += 1
+                    self.store.update_status(
+                        task.id, TaskStatus.COMPLETED, result=resp.content
+                    )
+                    return
+
+                # Append the assistant message with tool_calls
+                messages.append(self._build_assistant_message(resp))
+
+                # Execute each tool call and append results
+                for tc in resp.tool_calls:
+                    result = self._execute_tool_call(task, tc.id, tc.name, tc.arguments)
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc.id,
+                            "content": result,
+                        }
+                    )
+
+            # Exceeded max iterations — store whatever we have
+            task.result = resp.content or "(max tool iterations reached)"
+            task.completed_at = time.time()
+            state.tasks_completed += 1
+            self.store.update_status(task.id, TaskStatus.COMPLETED, result=task.result)
+
+        except Exception as e:
+            self.store.update_status(task.id, TaskStatus.FAILED, error=str(e))
+            self.bus.emit(
+                "error.agent",
+                "conductor",
+                {
+                    "agent_name": config.name,
+                    "task_id": task.id,
+                    "error": str(e),
+                },
+            )
+        finally:
+            state.status = AgentStatus.IDLE
+            state.current_task_id = None
+
+    def _execute_tool_call(
+        self, task: Task, call_id: str, tool_name: str, arguments: dict
+    ) -> str:
+        """Check approval for tool, execute it, emit events."""
+        tool_def = self.tool_registry.get(tool_name)
+        if not tool_def:
+            return f"Error: unknown tool '{tool_name}'"
+
+        # Check approval using the tool's risk level
+        approval = self.gate.check(
+            task,
+            action_description=f"Tool call: {tool_name}({json.dumps(arguments, default=str)})",
+            context={"tool": tool_name, "arguments": arguments},
+            risk_level=tool_def.risk_level,
+        )
+
+        if approval.decision == ApprovalDecision.REJECTED:
+            self.bus.emit(
+                "tool.rejected",
+                "conductor",
+                {
+                    "task_id": task.id,
+                    "tool_name": tool_name,
+                    "reason": approval.feedback or "rejected by user",
+                },
+            )
+            return f"Tool call rejected: {approval.feedback or 'rejected by user'}"
+
+        self.bus.emit(
+            "tool.called",
+            "conductor",
+            {
+                "task_id": task.id,
+                "tool_name": tool_name,
+                "arguments": arguments,
+            },
+        )
+
+        result = self.tool_registry.execute(tool_name, arguments)
+
+        self.bus.emit(
+            "tool.result",
+            "conductor",
+            {
+                "task_id": task.id,
+                "tool_name": tool_name,
+                "result_length": len(result),
+            },
+        )
+
+        return result
+
+    def _build_assistant_message(self, resp: LLMResponse) -> dict:
+        """Build an assistant message in LiteLLM's multi-turn tool format."""
+        msg: dict = {"role": "assistant"}
+        if resp.content:
+            msg["content"] = resp.content
+        if resp.tool_calls:
+            msg["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.arguments),
+                    },
+                }
+                for tc in resp.tool_calls
+            ]
+        return msg
 
     def _gather_dependency_results(self, task: Task) -> str:
         parts = []

@@ -1,14 +1,13 @@
-"""Event bus. Every state change emits an event. File-backed persistence."""
+"""Event bus with JSONL persistence, console output, and metrics collection."""
 
 from __future__ import annotations
 
-import time
 import sys
+import time
 from pathlib import Path
-from typing import Callable, Any
+from typing import Any, Callable
 
 from maestro.models import Event
-
 
 EventHandler = Callable[[Event], None]
 
@@ -62,6 +61,7 @@ class ConsoleObserver:
         "agent": "\033[33m",
         "approval": "\033[35m",
         "llm": "\033[32m",
+        "tool": "\033[34m",
         "error": "\033[31m",
         "system": "\033[90m",
     }
@@ -74,7 +74,9 @@ class ConsoleObserver:
 
         detail = ""
         d = event.data
-        if "task_name" in d:
+        if "tool_name" in d:
+            detail = f" [{d['tool_name']}]"
+        elif "task_name" in d:
             detail = f" [{d['task_name']}]"
         if "agent_name" in d:
             detail += f" agent={d['agent_name']}"
@@ -87,8 +89,7 @@ class ConsoleObserver:
         if "error" in d:
             detail += f" error={d['error']}"
 
-        line = f"{color}[{ts}] {event.event_type}{detail}{self.RESET}"
-        print(line, file=sys.stderr)
+        print(f"{color}[{ts}] {event.event_type}{detail}{self.RESET}", file=sys.stderr)
 
 
 class MetricsCollector:
@@ -101,6 +102,8 @@ class MetricsCollector:
         self.approvals_granted = 0
         self.approvals_rejected = 0
         self.llm_calls = 0
+        self.tool_calls = 0
+        self.tool_rejections = 0
         self._start_time = time.time()
 
     def __call__(self, event: Event) -> None:
@@ -114,6 +117,10 @@ class MetricsCollector:
                 self.tasks_completed += 1
             case "task.failed":
                 self.tasks_failed += 1
+            case "tool.called":
+                self.tool_calls += 1
+            case "tool.rejected":
+                self.tool_rejections += 1
             case "approval.requested":
                 self.approvals_requested += 1
             case "approval.decided":
@@ -134,6 +141,8 @@ class MetricsCollector:
             "approvals_requested": self.approvals_requested,
             "approvals_granted": self.approvals_granted,
             "approvals_rejected": self.approvals_rejected,
+            "tool_calls": self.tool_calls,
+            "tool_rejections": self.tool_rejections,
         }
 
     def print_summary(self) -> None:

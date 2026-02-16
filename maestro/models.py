@@ -1,14 +1,11 @@
-"""Core data models for Maestro.
-
-All models are plain dataclasses that serialize to/from JSON.
-"""
+"""Core data models. All models are plain dataclasses with JSON serialization."""
 
 from __future__ import annotations
 
-import uuid
-import time
 import json
-from dataclasses import dataclass, field, asdict
+import time
+import uuid
+from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 

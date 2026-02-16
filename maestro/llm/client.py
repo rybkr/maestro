@@ -1,12 +1,20 @@
-"""Universal LLM client built with LiteLLM."""
+"""LLM client built on LiteLLM for universal model support."""
 
 from __future__ import annotations
 
+import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from maestro.models import Message
+
+
+@dataclass
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
 
 
 @dataclass
@@ -18,6 +26,8 @@ class LLMResponse:
     cost_usd: float
     latency_ms: float
     raw: dict[str, Any] | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    stop_reason: str = ""
 
 
 class LLMClient:
@@ -27,9 +37,9 @@ class LLMClient:
         api_key: str | None = None,
         default_model: str = "anthropic/claude-sonnet-4-20250514",
     ):
-        self.base_url: str | None = base_url
-        self.api_key: str | None = api_key
-        self.default_model: str = default_model
+        self.base_url = base_url
+        self.api_key = api_key
+        self.default_model = default_model
 
         try:
             import litellm
@@ -46,6 +56,7 @@ class LLMClient:
         system: str | None = None,
         max_tokens: int = 4096,
         temperature: float = 0.0,
+        tools: list[dict] | None = None,
     ) -> LLMResponse:
         model = model or self.default_model
 
@@ -58,10 +69,15 @@ class LLMClient:
             else:
                 formatted.append(m)
 
-        return self._call_litellm(model, formatted, max_tokens, temperature)
+        return self._call_litellm(model, formatted, max_tokens, temperature, tools)
 
     def _call_litellm(
-        self, model: str, messages: list[dict], max_tokens: int, temperature: float
+        self,
+        model: str,
+        messages: list[dict],
+        max_tokens: int,
+        temperature: float,
+        tools: list[dict] | None = None,
     ) -> LLMResponse:
         start = time.time()
 
@@ -75,6 +91,8 @@ class LLMClient:
             kwargs["api_base"] = self.base_url
         if self.api_key:
             kwargs["api_key"] = self.api_key
+        if tools:
+            kwargs["tools"] = tools
 
         response = self._litellm.completion(**kwargs)
         latency = (time.time() - start) * 1000
@@ -85,12 +103,30 @@ class LLMClient:
         except Exception:
             cost = 0.0
 
+        message = response.choices[0].message
+        content = message.content or ""
+
+        parsed_tool_calls: list[ToolCall] = []
+        if message.tool_calls:
+            for tc in message.tool_calls:
+                args = tc.function.arguments
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except json.JSONDecodeError:
+                        args = {}
+                parsed_tool_calls.append(
+                    ToolCall(id=tc.id, name=tc.function.name, arguments=args)
+                )
+
         return LLMResponse(
-            content=response.choices[0].message.content,
+            content=content,
             model=response.model,
             input_tokens=usage.prompt_tokens,
             output_tokens=usage.completion_tokens,
             cost_usd=cost,
             latency_ms=round(latency, 1),
             raw=response.model_dump() if hasattr(response, "model_dump") else None,
+            tool_calls=parsed_tool_calls,
+            stop_reason=response.choices[0].finish_reason or "",
         )
